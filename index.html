@@ -681,7 +681,7 @@ $("save").onclick = () => {
   cur.store = $("eStore").value.trim() || "(店名なし)"; const dt = $("eDate").value || (today(0) + ($("noTime").checked ? "" : "T" + nowTime())); cur.date = dt.slice(0,10); cur.time = $("noTime").checked ? "" : dt.slice(11,16); cur.total = Number($("eTotal").value||0); cur.mt = Date.now();
   logReadFix(cur);   // 最初の読み取りから直して保存したときは、全文と前後の結果をログに貯める
   cur.items.forEach(i => { delete i.a; }); delete cur.raw; delete cur.init; delete cur.address;   // 読み取りの全文・比較用のデータ・住所は、レシートには残さない
-  if (cur.store !== "(店名なし)") [cur.phone, cur.reg].filter(Boolean).forEach(k => { storeMap[k] = cur.store; });   // 次から同じ店は自動で入る
+  if (cur.store !== "(店名なし)") storeKeys(cur.phone, cur.address).forEach(k => { storeMap[k] = cur.store; });   // 次から同じ店は自動で入る(店ごとに違う手がかりだけ)
   if (cur.id === null) { cur.id = Date.now(); receipts.push(cur); }
   else receipts = receipts.map(r=>r.id===cur.id ? cur : r);
   persist(); month = cur.date.slice(0,7); renderList(); show("list");
@@ -697,7 +697,7 @@ function parseReceiptText(raw, knownStores) {
   const nf = text.replace(/\s+/g, "");
   const lines = [];   // 1文字ずつ改行された語(「合」「計」、「領」「収」)は、つなげる
   let joinable = false;
-  for (const l of text.split(/\n/).map(x => x.trim()).filter(Boolean)) {
+  for (const l of text.split(/\n/).map(x => x.trim().replace(/^内\s*[※*軽＊]?\s*(?=¥?\s*\d)/, "").replace(/\s*内\s*[※*軽＊]?$/, "").replace(/^(\d{1,3})\.(\d{3})$/, "$1,$2")).filter(Boolean)) {   // 「内*¥1,100」「¥1,199内」(内税の印)と「1.190」(カンマが点に読まれた)をそろえる
     if (/^,\d{3}$/.test(l) && lines.length && /^[¥]?\d{1,3}$/.test(lines[lines.length - 1])) { lines[lines.length - 1] += l; joinable = false; continue; }   // 「¥3」「,780」のように、金額が途中で改行されたものは、つなげる
     const one = /^[一-龥]$/.test(l);
     if (one && joinable) { lines[lines.length - 1] += l; continue; }
@@ -734,7 +734,7 @@ function parseReceiptText(raw, knownStores) {
     }
     return null;
   };
-  const STOP = /^(?:お預り|お預かり|お釣|おつり|釣銭)/;
+  const STOP = /^(?:お預り|お預かり|お釣|おつり|釣銭|ポイント)/;
   let total = null, m;
   if (hasLines) {
     const TIERS = [
@@ -744,7 +744,7 @@ function parseReceiptText(raw, knownStores) {
       [/^小計/, 2],
     ];
     for (const [re, win] of TIERS) {
-      for (let i = 0; i < lines.length && total === null; i++) { const mm = re.exec(lines[i]); if (mm) total = valueAfter(i, mm.index + mm[0].length, win, STOP); }
+      for (let i = 0; i < lines.length && total === null; i++) { const mm = re.exec(lines[i]); if (mm) { total = valueAfter(i, mm.index + mm[0].length, win, STOP); if (total === null && re === TIERS[0][0] && i > 0 && /^ポイント/.test(lines[i + 1] || "") && (m = AMT.exec(lines[i - 1]))) total = num(m[1]); } }   // 「合計」の前の行に金額があるレシート(ポイント利用が合計のすぐ後ろに来る)
       if (total !== null) break;
     }
     if (total === null) {   // 金額だけの行で3回以上出てくる金額(小計・料金・現金…が同じ)があれば、それが合計。なければ¥金額の最大値
@@ -769,7 +769,7 @@ function parseReceiptText(raw, knownStores) {
       const BRAND = { welcia:"ウエルシア", familymart:"ファミリーマート", lawson:"ローソン", sevenelevenjapan:"セブンイレブン", "7-eleven":"セブンイレブン", ministop:"ミニストップ", daiso:"ダイソー", aoki:"フードストアあおき", sugi:"スギ薬局", matsukiyo:"マツモトキヨシ", tsuruha:"ツルハドラッグ", cocokara:"ココカラファイン" };
       const PHONE = /0\d{1,4}-\d{1,4}-\d{3,4}/, isCorp = l => new RegExp(CORP.source).test(l);
       const phoneIdx = lines.findIndex(l => PHONE.test(l));
-      const NOT_STORE = /領収|レシート|納品|[領預].{0,2}書|登録|ありがとう|はこちら|お客|点数|クレジット|会員|カード|レジ|担当|http|www|様$/;   // 店名ではない定型の行
+      const NOT_STORE = /営業|受付|頂け|ご覧|お問|問い?合|領収|レシート|納品|[領預].{0,2}書|登録|ありがとう|はこちら|お客|点数|クレジット|会員|カード|レジ|担当|http|www|様$/;   // 店名ではない定型の行
       const ADDR = /[都道府県].*[市区町村郡]|[市区町村郡].*\d|^\d|[一-龥]\d{2,4}$/;   // 住所の行(「静岡県道路公社」のように市区町村がなければ住所ではない)
       const clean = s => s.replace(PHONE, "").replace(/(?:TEL|Tel|tel|電話)[:：]?/g, "").replace(/https?:\/\/\S+/g, "").trim().split(/\s+/).filter((t, _, a) => a.length === 1 || t.length > 1).join("");   // 電話番号・URL・読み取りのごみ(1文字だけの語)を外す
       const okStore = l => /[ぁ-んァ-ン一-龥]{2,}/.test(l) && !NOT_STORE.test(l) && !ADDR.test(l) && !(/[ぁ-ん]/.test(l) && /[ァ-ン]/.test(l) && /[一-龥]/.test(l));   // ひらがな・カタカナ・漢字が全部まざった行は、読み間違いが多いので使わない
@@ -801,11 +801,12 @@ function parseReceiptText(raw, knownStores) {
   if (hasLines) {
     const totalIdx = lines.findIndex(l => /合計|小計|台計|現計|お買上(?!明細)|ご請求|お支払|内税|外税|対象額|対象計|消費税|税込|\d\s*[%％]\s*(?:対象|税)/.test(l));
     const end = totalIdx >= 0 ? totalIdx : lines.length;
-    const HEADER = /登録番号|TEL|電話|0\d{1,4}-\d{1,4}-\d{3,4}|\d{4}[\/年.\-]\d{1,2}[\/月.\-]\d{1,2}|\d{1,2}:\d{2}|領収|納品書|レシート|レジ|会員|カード|X{4,}|\*{4,}|^No\.?\s*\d+/;
+    const HEADER = /登録番号|TEL|電話|0\d{1,4}-\d{1,4}-\d{3,4}|\d{4}[\/年.\-]\d{1,2}[\/月.\-]\d{1,2}|\d{1,2}:\d{2}|領収|納品書|レシート|レジ(?!袋)|会員|カード|X{4,}|\*{4,}|^No\.?\s*\d+/;
     let start = 0;
     lines.slice(0, end).forEach((l, i) => { const code = x => /^\d{2,5}(?:-\d+){1,3}[ぁ-んァ-ン一-龥]/.test(x || ""); if (HEADER.test(l) && !code(l) && !(code(lines[i - 1]) && /^No\.?\s*\d+$/i.test(l))) start = i + 1; });   // 商品コード付きの商品名の行は、見出し扱いにしない(「カード」入りの商品名)
-    const NOISE = /値引|割引|クーポン|承認|番号|区分|支払|一括|会員|カード|ビザ|マスター|APL|AID|CREDIT|伝票|売上|日時|クレジット|ご利用|ありがとう|税|対象|明細|通り|軽減|レジ|責|領収|納品|登録|様|係員|端末|通番|有効期限|訂正|取消|取り消し|返品|数量|単価|VISA|Visa|JCB|AMEX/;   // レシートの定型文は、商品名にしない
+    const NOISE = /値引|割引|クーポン|承認|番号|区分|支払|一括|会員|カード|ビザ|マスター|APL|AID|CREDIT|伝票|売上|日時|クレジット|ご利用|ありがとう|税|対象|明細|通り|軽減|レジ(?!袋)|責|領収|納品|登録|様|係員|端末|通番|有効期限|訂正|取消|取り消し|返品|数量|単価|VISA|Visa|JCB|AMEX/;   // レシートの定型文は、商品名にしない
     const PRICE = /^¥?\s*(\d{1,3}(?:,\s?\d{3})+|\d{2,6})\s*円?\s*[※*軽]?$/;                  // 金額だけの行
+    const SAME2 = /^(.*?[^\s¥])\s*¥\s*(\d{1,3}(?:,\d{3})+|\d{1,6})\s*[※*軽]?$/;
     const SAME = /^(.*?[^\d\s¥,.])\s*¥?\s*(\d{1,3}(?:,\d{3})+|\d{2,6})\s*[※*軽]?$/;      // 「商品名 金額」の行
     const isName = l => /[ぁ-んァ-ン一-龥A-Za-z]{2,}/.test(l) && !/^(?:コード|品名|商品名|金額|数量?|単価|小計|点数)$/.test(l) && !/^No\.?\s*\d+$/i.test(l) && !/^[@¥]/.test(l) && !/^\d+(\.\d+)?\s*[A-Za-zコ個点本袋枚]/.test(l) && !/X{4,}|\*{4,}/.test(l) && !NOISE.test(l);
     // ガソリン: 「ハイオク」「レギュラー」「軽油」の行のあとに、数量・単価などの見出しが並ぶので、¥の付いた金額(と、その次のマイナスの値引き)を探す
@@ -835,7 +836,8 @@ function parseReceiptText(raw, knownStores) {
       if ((m = /^[-−▲△]\s*¥?\s*(\d[\d,]*)$/.exec(l)) && bi > 0 && /訂正|取消|取り消し|返品/.test(body[bi - 1])) seq.push({ cancel: num(m[1]) });   // 「訂正 -390」: 同じ金額の直前の品目を取り消す
       else if ((m = /^\d{1,2}(?:\s+\S{1,2})?\s+(\d{1,3}(?:,\s?\d{3})+|\d{2,6})$/.exec(l))) seq.push({ p: num(m[1]) });   // 「1 5 698」(数量と金額が同じ行。「1個」が「1 5」と読まれた)
       else if ((m = PRICE.exec(l))) seq.push({ p: num(m[1]) });
-      else if ((m = SAME.exec(l)) && isName(m[1])) seq.push({ both: { n: m[1].trim(), p: num(m[2]) } });   // 同じ行に商品名と金額
+      else if ((m = SAME2.exec(l)) && isName(m[1])) seq.push({ both: { n: m[1].trim(), p: num(m[2]) } });   // 「名前 ¥1,190」「名前￥4」(¥がはっきり読めている行は、名前の終わりが数字でもよい)
+      else if ((m = SAME.exec(l)) && isName(m[1]) && !(!/¥/.test(l) && /^¥\s*\d/.test(body[bi + 1] || ""))) seq.push({ both: { n: m[1].trim(), p: num(m[2]) } });   // 「ロイヤル44」のように名前の終わりの数字は、次の行に¥の金額があるなら金額にしない
       else if (isName(l)) seq.push({ n: l.replace(/[※*軽]$/, "").trim() });
     });
     // 商品名が2つ以上続いたあとに、同じ数以上の金額が続くときは、順に組にする(「ライス並」「大盛」→ 260、80)
@@ -861,7 +863,7 @@ function parseReceiptText(raw, knownStores) {
         else if (last) { if (x.p !== items.reduce((a, t) => a + t.p, 0)) last.p = Math.max(last.p, x.p); }   // それまでの品目の合計と同じ金額は小計なので、使わない
       });
     }
-    items.forEach(it => { it.n = it.n.replace(/^\d{3,}\s*(?=\D)/, ""); });   // 「0002普通車」→「普通車」(先頭の数字は商品コード)
+    items.forEach(it => { it.n = it.n.replace(/^\d{3,}\s*(?=\D)/, "").replace(/^(?:[A-C]\s+)?[＊*]?\s*#?s?[！!【]\s*/, "").replace(/^[A-C]\s+(?=[ぁ-んァ-ン一-龥])/, ""); });   // 先頭の商品コード・軽減税率の印(「*#s！」)を外す   // 「0002普通車」→「普通車」(先頭の数字は商品コード)
     // 「ダイヤモンドウロコとり(¥100外」のように、商品名の行の終わりに税抜きの金額がある形(合計の後ろに並ぶことがある)
     if (!items.length || items.every(i => !i.n || /^金額$/.test(i.n))) {
       const ext = [];
@@ -960,9 +962,17 @@ async function copyToClipboard(t){
 }
 $("copyResult").onclick = async () => showToast(await copyToClipboard(copyText()) ? "コピーしました" : "コピーできませんでした");
 
+// 前に確認した店名を引く手がかり: 住所と電話番号。フリーダイヤル・コールセンター・IP電話(0120/0570/0800/050)と、
+// 会社ごとに同じ登録番号は、別々の店でも同じになるので使わない(ニトリのT-FACE店と安城店がまざる原因だった)
+function storeKeys(phone, address){
+  const ks = [], ad = String(address || "").replace(/\s+/g, ""), ph = String(phone || "");
+  if (ad.length >= 8) ks.push("@" + ad);
+  if (ph && !/^0{1,2}(?:120|570|800|37)|^0{1,2}50-/.test(ph)) ks.push(ph);
+  return ks;
+}
 function startFromText(text){
   const r = parseReceiptText(text, receipts.map(x => x.store));
-  const mine = storeMap[r.phone] || storeMap[r.reg] || "";   // 前に確認した店なら、その名前
+  const mine = storeKeys(r.phone, r.address).map(k => storeMap[k]).find(Boolean) || "";   // 前に確認した店なら、その名前
   const store = mine || r.store;
   const items = r.items.length ? r.items.map(i => ({...i, a:1, c: guess(i.n, store)})) : [{ n:"", p:r.total || 0, c:"その他", a:1 }];
   const big = items.filter(i => i.p > 0 && i.n !== "消費税").sort((x, y) => y.p - x.p)[0];
@@ -970,7 +980,7 @@ function startFromText(text){
   const first = { store, date:r.date || today(0), time:r.time || nowTime(), total:r.total || 0, items:items.map(i => ({ n:i.n, p:i.p, c:i.c })) };   // アプリが最初に反映した結果(あとで直したかの比較用)
   openEdit({ id:null, store: mine, phone:r.phone, reg:r.reg, address:r.address, date:first.date, time:first.time, total:first.total, items, raw:text, init:first }, null);
   $("note").textContent = "※文字から読み取った結果です。店名・日付・金額を確認してください。" + (r.items.length ? "" : "(商品の明細は読み取れなかったので、1行にまとめています)") + (mine ? "(店名は前に保存したものです)" : "(店名は下の候補から選ぶか、店名を入力して「入力した名前で検索」を押してください)");
-  if (!mine) suggestStores({ address:r.address, phone:r.phone, store:r.store });
+  if (!mine) suggestStores({ address:r.address, phone:storeKeys(r.phone, "").length ? r.phone : "", store:r.store });   // コールセンターの番号で探すと別の店が出る
 }
 
 // ---- 店名の候補(Google Maps): 住所 → 電話番号 → 店名 の順に探して、候補から選ぶ ----
@@ -1028,6 +1038,12 @@ async function suggestStores(info){
   box.innerHTML = '<div class="candnote">' + (top.length ? "店名の候補(タップで入力)" : failed ? "候補を取得できませんでした(キーの設定を確認してください)" : "候補が見つかりませんでした") + "</div>" +
     top.map(c => '<button class="cand" data-name="' + esc(c.name) + '"><b>' + esc(c.name) + "</b><span>" + esc(c.addr) + "</span></button>").join("") + read + manual;
 }
+// 店名を前に保存した名前で自動入力したときは候補の枠が出ないので、手で打ち直したら「入力した名前で検索」を出す
+$("eStore").addEventListener("input", () => {
+  const box = $("storeCands"); if (!box.hidden) return;
+  box.hidden = false;
+  box.innerHTML = '<div class="candnote">店名を打ち直したときは、ここから検索できます</div><button class="cand manual" data-search="1">入力した名前で検索</button>';
+});
 $("storeCands").addEventListener("click", e => {
   const b = e.target.closest(".cand"); if (!b) return;
   if (b.dataset.search) { const t = $("eStore").value.trim(); if (!t) { showToast("店名を入力してください"); $("eStore").focus(); return; } suggestStores({ store: t, searchOnly: true }); }
